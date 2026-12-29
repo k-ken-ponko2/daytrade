@@ -25,7 +25,7 @@ import pandas as pd
 
 from daytrade.backtest.engine import BacktestConfig, run_backtest
 from daytrade.backtest.sample_data import make_intraday_ohlcv
-from daytrade.core.types import StrategyParams
+from daytrade.core.types import ENTRY_RULES, StrategyParams
 
 
 def run_backtrader(df: pd.DataFrame, params: StrategyParams, config: BacktestConfig):
@@ -57,13 +57,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="基準実装 vs Backtrader 二重検証")
     parser.add_argument("--days", type=int, default=5, help="合成データの日数")
     parser.add_argument("--tol", type=float, default=0.02,
-                        help="最終評価額の許容相対誤差（既定2%）")
+                        help="最終評価額の許容相対誤差（既定2%%）")
+    parser.add_argument("--rule", choices=ENTRY_RULES, default="sma_cross",
+                        help="突き合わせるエントリー規則")
     args = parser.parse_args(argv)
 
     df = make_intraday_ohlcv(n_days=args.days)
     # run_demo.py と同じ取引頻度が高めの設定で、複数トレードを跨いで突き合わせる
     params = StrategyParams(
-        fast_period=3, slow_period=10, volume_surge_mult=1.3,
+        entry_rule=args.rule, fast_period=3, slow_period=10, volume_surge_mult=1.3,
         force_close_bar=55, max_hold_bars=20,
     )
     config = BacktestConfig()

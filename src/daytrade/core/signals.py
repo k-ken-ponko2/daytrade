@@ -11,51 +11,11 @@
 
 from __future__ import annotations
 
-import math
-
 import pandas as pd
 
+from daytrade.core.entries import _is_nan, entry_signal
 from daytrade.core.indicators import compute_indicators
 from daytrade.core.types import Action, Features, PositionState, StrategyParams
-
-
-def _is_nan(*values: float) -> bool:
-    return any(v is None or (isinstance(v, float) and math.isnan(v)) for v in values)
-
-
-def _crossed_up(f: Features) -> bool:
-    """短期SMAが長期SMAを上抜けた（ゴールデンクロス）か。"""
-    return f.prev_sma_fast <= f.prev_sma_slow and f.sma_fast > f.sma_slow
-
-
-def _entry_conditions_met(f: Features, params: StrategyParams) -> bool:
-    """エントリー条件（A かつ B かつ C …）。
-
-    1. 短期SMAが長期SMAを上抜け（トレンド転換）
-    2. 出来高が平常時の volume_surge_mult 倍以上（注目度）
-    3. 価格が VWAP を vwap_dev_min 以上上回る（地合いが買い優勢）
-    4. （任意）当日高値を更新中
-    """
-    if _is_nan(f.sma_fast, f.sma_slow, f.prev_sma_fast, f.prev_sma_slow,
-               f.vwap, f.atr, f.volume_avg):
-        return False
-
-    if not _crossed_up(f):
-        return False
-
-    if f.volume_avg <= 0 or f.volume < params.volume_surge_mult * f.volume_avg:
-        return False
-
-    if f.vwap <= 0:
-        return False
-    vwap_dev = (f.close - f.vwap) / f.vwap
-    if vwap_dev < params.vwap_dev_min:
-        return False
-
-    if params.require_day_high_break and f.high < f.day_high:
-        return False
-
-    return True
 
 
 def initial_stops(entry_price: float, atr_value: float, params: StrategyParams) -> tuple[float, float]:
@@ -104,7 +64,7 @@ def decide(f: Features, position: PositionState, params: StrategyParams) -> Acti
       3. 保有時間の上限
       4. 全利確
       5. 段階利確（一部だけ利確して原資回収、残りを伸ばす）
-    ポジションがなければエントリー条件を評価する。
+    ポジションがなければエントリー条件（params.entry_rule。core/entries.py）を評価する。
     トレーリングの状態更新は update_trailing_stop() がループ側で先に行う前提。
     """
     if position.is_open:
@@ -135,7 +95,7 @@ def decide(f: Features, position: PositionState, params: StrategyParams) -> Acti
     if params.force_close_bar is not None and f.bar_index >= params.force_close_bar:
         return Action.HOLD
 
-    if _entry_conditions_met(f, params):
+    if entry_signal(f, params):
         return Action.ENTER_LONG
 
     return Action.HOLD
@@ -156,6 +116,12 @@ def _row_to_features(row: pd.Series) -> Features:
         volume_avg=row["volume_avg"],
         day_high=row["day_high"],
         bar_index=int(row["bar_index"]),
+        prev_close=row["prev_close"],
+        day_open=row["day_open"],
+        prev_day_close=row["prev_day_close"],
+        opening_range_high=row["opening_range_high"],
+        rsi=row["rsi"],
+        prev_rsi=row["prev_rsi"],
     )
 
 

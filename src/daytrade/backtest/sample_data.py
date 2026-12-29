@@ -17,6 +17,7 @@ REGIME_DRIFT = {
     "trend_up": 0.30,   # 上昇基調
     "trend_down": -0.30,  # 下落基調
     "chop": 0.0,        # レンジ（mixed と平均は同じだが日次ブレを抑える）
+    "mean_revert": 0.0,  # 行き過ぎると戻る相場（逆張りに本物の優位性を埋め込んだ検証用）
 }
 
 
@@ -33,7 +34,7 @@ def make_intraday_ohlcv(
     各日 09:00 始まりの bars_per_day 本。日ごとに小さなギャップとトレンドを持たせ、
     寄り付き付近と日中数カ所に出来高スパイクを入れて、エントリー条件が時々成立するようにする。
 
-    regime で相場局面を切り替える: "mixed"(既定) / "trend_up" / "trend_down" / "chop"。
+    regime で相場局面を切り替える: "mixed"(既定) / "trend_up" / "trend_down" / "chop" / "mean_revert"。
     ロバストネス検証で「どの局面で壊れるか」を見るために使う（README 8章）。
     """
     if regime not in REGIME_DRIFT:
@@ -54,6 +55,13 @@ def make_intraday_ohlcv(
         # その日のドリフト（トレンド）。局面バイアス＋日ごとの揺らぎ
         drift = bias + rng.normal(0, day_drift_sd)
         steps = rng.normal(drift, 1.2, bars_per_day)
+        if regime == "mean_revert":
+            # 日中の水準からのずれが毎分8%ずつ縮む（値動き幅はコストを上回るよう3倍にする）
+            gap = 0.0
+            for j in range(bars_per_day):
+                shock = 3.0 * steps[j]
+                steps[j] = shock - 0.08 * gap
+                gap += steps[j]
         close = price + np.cumsum(steps)
 
         spread = rng.uniform(0.3, 1.2, bars_per_day)
