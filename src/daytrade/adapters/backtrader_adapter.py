@@ -19,6 +19,7 @@ from __future__ import annotations
 import math
 
 from daytrade.core.risk import position_size
+from daytrade.core.session import SessionTracker
 from daytrade.core.signals import decide, open_position, update_trailing_stop
 from daytrade.core.types import Action, Features, PositionState, StrategyParams
 
@@ -45,6 +46,8 @@ def make_strategy(params: StrategyParams, *, risk_fraction: float = 0.05, lot_si
             # ここでは簡略化のため day_high を全体高値で近似している。
             # 実装を詰める際は core.indicators の日次集計に合わせること。
             self.state = PositionState()
+            self._tracker = SessionTracker(params)
+            self._extra: dict[str, float] = {}
             self._session_day = None
             self._bar_index = -1
             self._cum_pv = 0.0
@@ -65,6 +68,8 @@ def make_strategy(params: StrategyParams, *, risk_fraction: float = 0.05, lot_si
             self._cum_pv += typical * self.data.volume[0]
             self._cum_vol += self.data.volume[0]
             self._day_high = max(self._day_high, self.data.high[0])
+            self._extra = self._tracker.update(
+                self.data.open[0], self.data.high[0], self.data.close[0], day)
 
         def _features(self) -> Features:
             vwap = self._cum_pv / self._cum_vol if self._cum_vol else float("nan")
@@ -82,7 +87,12 @@ def make_strategy(params: StrategyParams, *, risk_fraction: float = 0.05, lot_si
                 volume_avg=self.vol_avg[0],
                 day_high=self._day_high,
                 bar_index=self._bar_index,
+                **self._extra,
             )
+
+        def prenext(self) -> None:
+            # 指標のウォームアップ中も当日集計は進める（初日の VWAP・寄り付きレンジを正しくする）
+            self._update_session()
 
         def next(self) -> None:
             self._update_session()

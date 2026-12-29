@@ -233,6 +233,7 @@ Backtraderアダプタ      NautilusTraderアダプタ
 
 - [ ] J-Quants に Free 登録し、APIキーを発行して `.env` に設定（接続確認の準備）
 - [ ] Alpaca に無料登録し、API Key / Secret を `.env` に設定（米国株の分足で実データデモ）
+- [ ] 複数戦略の選別（`run_ensemble.py`）を実データ分足・複数銘柄で実行し、採用と見送りの差を確認
 - [ ] 三菱UFJ eスマート証券：証券口座（特定口座・源泉徴収あり）開設 → 信用取引口座申込 → kabuステーションAPI 利用設定（審査・Professionalプラン条件に日数がかかるため最優先）
 - [ ] ウィブル証券：証券口座開設（特定口座・源泉徴収ありの対応を確認）→ OpenAPI 利用申請（審査あり、並行して申し込む）
 - [ ] 元手と信用取引の方針を決める（0-1章の未決事項）
@@ -257,6 +258,7 @@ daytrade/
 │   ├── fetch_jquants_data.py      # データ取得パイプライン（fetch/screen/check）
 │   ├── run_demo.py                # end-to-end デモ（データ→損益→チャート）
 │   ├── compare_engines.py         # 二重検証：基準実装 vs Backtrader
+│   ├── run_ensemble.py            # 複数戦略の同時展開と選別（未知区間で評価）
 │   └── walk_forward.py            # ウォークフォワード＋局面別ロバストネス
 ├── src/daytrade/
 │   ├── core/                # 共通ロジック層（エンジン非依存・単一の真実）
@@ -264,9 +266,14 @@ daytrade/
 │   │   ├── indicators.py    #   指標計算（SMA / ATR / VWAP / 出来高平均、日次リセット）
 │   │   ├── markets.py       #   市場プロファイル（日本株=100株/円・米国株=1株/USD）
 │   │   ├── risk.py          #   株数計算（損切り逆算＋単元株丸め）＋撤退ライン判定
+│   │   ├── entries.py       #   エントリー規則6種（decide() が entry_rule 名で呼ぶ）
+│   │   ├── strategies.py    #   同時に走らせる戦略のカタログ
+│   │   ├── session.py       #   追加特徴量の逐次計算（アダプタ共用）
 │   │   └── signals.py       #   decide()＝単一の真実（トレーリング/段階利確含む）＋基準実装
 │   ├── backtest/            # 基準バックテスト層
 │   │   ├── engine.py        #   手数料・スリッページ込みの損益計算（撤退ライン対応）
+│   │   ├── portfolio.py     #   複数戦略を1口座で同時に回す（余力共有・同時保有の上限）
+│   │   ├── ensemble.py      #   過去成績で戦略を選別し、未知区間だけで売買・評価
 │   │   ├── walkforward.py   #   ウォークフォワード検証（過剰最適化の検出）
 │   │   └── sample_data.py   #   プラン不要の合成分足データ（局面別・デモ/テスト用）
 │   ├── data/                # データ取得層（過去検証専用）
@@ -429,6 +436,37 @@ PYTHONPATH=src python scripts/walk_forward.py --all-regimes --days 40 --train 10
 出力は各区間の IS%／OOS%／OOS取引数／勝率と、局面別（mixed/trend_up/trend_down/chop）の要約。
 **合成データには本来優位性がないため、OOS平均が0以下になり「採用しない」と出るのが正しい挙動**
 （検証器が偽の優位性を作らないことの確認）。実データに差し替える際は df を `to_ohlcv()` の出力に置換する。
+
+### 複数戦略の同時展開と選別
+
+6つの戦略を同時に走らせ、**直近の過去成績が良い戦略の取引だけを残す**。
+
+| 戦略（`entry_rule`） | 型 | 買う条件 |
+|---|---|---|
+| `sma_cross` | 順張り | 短期SMAの上抜け＋出来高急増＋VWAP より上（従来の戦略） |
+| `opening_range_breakout` | 順張り | 寄り付き15本の高値を上抜け＋出来高急増 |
+| `trend_pullback` | 順張り | 上昇トレンド中の押し目から短期SMAを回復 |
+| `gap_and_go` | 順張り | 0.5%以上の窓開け上昇の日の序盤に、始値を上抜け |
+| `vwap_reversion` | 逆張り | VWAP から ATR の2倍以上売られた位置で反発 |
+| `rsi_rebound` | 逆張り | RSI が30を下から回復 |
+
+**勝ちトレードを後から選ぶのは未来を見ているのと同じ**なので、採否は必ず過去だけで決める：
+全戦略を紙上で走らせる → 直近40日の成績で採用を決める → 次の10日は採用した戦略だけ売買 → ずらして繰り返す。
+
+採用基準（`SelectionRule`）は「勝率55%以上 **または** PF 1.3以上」（`--select` で切替）。加えて次の3つは常に必須：
+- 過去の取引が20回以上
+- コスト込みの期待値がプラス（勝率90%でも、負けが大きければ損をするため）
+- 偶然とは考えにくいこと（戦略の数が多いほど厳しくする）
+
+```bash
+PYTHONPATH=src python scripts/run_ensemble.py                        # 優位性なしの合成データ → 採用なしが正解
+PYTHONPATH=src python scripts/run_ensemble.py --regime mean_revert   # 逆張りが効く合成データ → 逆張りだけ残るのが正解
+PYTHONPATH=src python scripts/run_ensemble.py --alpaca AAPL --from 2025-10-01 --to 2026-09-30   # 実データ
+```
+
+選別が効いているかは、未知区間の `[adopted]`（採用）と `[rejected]`（見送り）の差で見る。
+合成データの結果は仕組みの確認であり、実際に儲かる証拠ではない。基準値を結果に合わせて何度も調整すると、
+未知区間が未知でなくなる（8章の過剰最適化）点にも注意。
 
 ### テスト
 

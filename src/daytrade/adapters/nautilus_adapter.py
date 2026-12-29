@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 
+from daytrade.core.session import SessionTracker
 from daytrade.core.signals import decide, open_position, update_trailing_stop
 from daytrade.core.types import Action, Features, PositionState, StrategyParams
 
@@ -41,6 +42,7 @@ class NautilusFeatureBuilder:
         self._atr = AverageTrueRange(params.atr_period)
         self._vol_avg = SimpleMovingAverage(params.volume_avg_period)
 
+        self._tracker = SessionTracker(params)
         self._prev_fast = _NAN
         self._prev_slow = _NAN
 
@@ -54,8 +56,12 @@ class NautilusFeatureBuilder:
     def _val(indicator) -> float:
         return indicator.value if indicator.initialized else _NAN
 
-    def update(self, high: float, low: float, close: float, volume: float, session) -> Features:
-        """1バーを取り込み、その時点の Features を返す。session は立会日（日付）の識別子。"""
+    def update(self, high: float, low: float, close: float, volume: float, session,
+               open_: float = _NAN) -> Features:
+        """1バーを取り込み、その時点の Features を返す。session は立会日（日付）の識別子。
+
+        open_ を省くと day_open が NaN になり、始値を使う規則（gap_and_go）はエントリーしない。
+        """
         # 当日リセット（VWAP / 当日高値 / バー連番）
         if session != self._session:
             self._session = session
@@ -87,6 +93,7 @@ class NautilusFeatureBuilder:
             prev_sma_fast=self._prev_fast, prev_sma_slow=self._prev_slow,
             vwap=vwap, atr=self._val(self._atr), volume_avg=self._val(self._vol_avg),
             day_high=self._day_high, bar_index=self._bar_index,
+            **self._tracker.update(open_, high, close, session),
         )
 
 
@@ -135,6 +142,7 @@ def make_nautilus_strategy(params: StrategyParams, *, risk_fraction: float = 0.0
             f = self.builder.update(
                 high=float(bar.high), low=float(bar.low),
                 close=float(bar.close), volume=float(bar.volume), session=session,
+                open_=float(bar.open),
             )
             held = self._position_qty()
             self.state.is_open = held > 0

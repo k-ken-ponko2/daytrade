@@ -72,6 +72,31 @@ def bar_index_intraday(df: pd.DataFrame, tz: str | None = None) -> pd.Series:
     return df.groupby(key).cumcount()
 
 
+def rsi(close: pd.Series, period: int) -> pd.Series:
+    """RSI（Wilder の平滑化）。値動きがまったくない区間は中立の50とする。"""
+    change = close.diff()
+    smooth = dict(alpha=1.0 / period, adjust=False, min_periods=period)
+    gain = change.clip(lower=0).ewm(**smooth).mean()
+    loss = (-change).clip(lower=0).ewm(**smooth).mean()
+    total = gain + loss
+    return (100.0 * gain / total.where(total > 0)).where(total != 0, 50.0)
+
+
+def opening_range_high(df: pd.DataFrame, bars: int, tz: str | None = None) -> pd.Series:
+    """寄り付き bars 本の高値。レンジが確定するまで（bars 本未満）は NaN。"""
+    key = _session_key(df.index, tz)
+    index = bar_index_intraday(df, tz)
+    high = df["high"].where(index < bars).groupby(key).cummax().groupby(key).ffill()
+    return high.where(index >= bars)
+
+
+def previous_day_close(df: pd.DataFrame, tz: str | None = None) -> pd.Series:
+    """前立会日の最終終値（初日は NaN）。"""
+    key = _session_key(df.index, tz)
+    last = df["close"].groupby(key).last().shift(1)
+    return pd.Series(last.reindex(key).to_numpy(), index=df.index)
+
+
 def compute_indicators(df: pd.DataFrame, params, *, session_tz: str | None = None) -> pd.DataFrame:
     """全指標を計算して列を追加した新しい DataFrame を返す。
 
@@ -79,7 +104,8 @@ def compute_indicators(df: pd.DataFrame, params, *, session_tz: str | None = Non
     session_tz を渡すと、VWAP/当日高値/バー連番の日次リセットをその取引所TZの取引日で行う
     （米国株なら "America/New_York"。tz-aware なデータでのみ効く）。
     戻り値の列: sma_fast, sma_slow, prev_sma_fast, prev_sma_slow,
-                atr, vwap, volume_avg, day_high, bar_index
+                atr, vwap, volume_avg, day_high, bar_index,
+                prev_close, day_open, prev_day_close, opening_range_high, rsi, prev_rsi
     """
     _require_columns(df)
     out = df.copy()
@@ -94,5 +120,13 @@ def compute_indicators(df: pd.DataFrame, params, *, session_tz: str | None = Non
     out["volume_avg"] = sma(out["volume"], params.volume_avg_period)
     out["day_high"] = day_high_so_far(out, session_tz)
     out["bar_index"] = bar_index_intraday(out, session_tz)
+
+    key = _session_key(out.index, session_tz)
+    out["prev_close"] = out["close"].groupby(key).shift(1)
+    out["day_open"] = out["open"].groupby(key).transform("first")
+    out["prev_day_close"] = previous_day_close(out, session_tz)
+    out["opening_range_high"] = opening_range_high(out, params.opening_range_bars, session_tz)
+    out["rsi"] = rsi(out["close"], params.rsi_period)
+    out["prev_rsi"] = out["rsi"].shift(1)
 
     return out
